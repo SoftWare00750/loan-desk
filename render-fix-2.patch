@@ -1,0 +1,57 @@
+diff --git a/pom.xml b/pom.xml
+index a91bde6..e52d771 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -3,8 +3,8 @@
+   <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.5</version></parent>
+   <groupId>com.demo</groupId><artifactId>loan-desk</artifactId><version>1.0.0</version>
+   <properties><java.version>21</java.version></properties>
+-  <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+   <dependencies>
++    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
+     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+diff --git a/src/main/resources/application-render.yml b/src/main/resources/application-render.yml
+new file mode 100644
+index 0000000..11a3721
+--- /dev/null
++++ b/src/main/resources/application-render.yml
+@@ -0,0 +1,8 @@
++server.port: ${PORT:8080}
++spring:
++  datasource:
++    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
++  cache.type: simple
++  kafka.listener.auto-startup: false
++app.events.enabled: false
++management.health.redis.enabled: false
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index be19342..086e6a1 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -1,8 +1,17 @@
+-server.port: ${PORT:8080}
+ spring:
+   datasource:
+-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
+-  cache.type: simple
+-  kafka.listener.auto-startup: false
+-app.events.enabled: false
+-management.health.redis.enabled: false
+\ No newline at end of file
++    url: jdbc:mysql://${DB_HOST:localhost}:3306/loans
++    username: ${DB_USER:loans}
++    password: ${DB_PASSWORD:loans}
++  jpa:
++    hibernate.ddl-auto: update
++    open-in-view: false
++  data.redis.host: ${REDIS_HOST:localhost}
++  cache:
++    type: redis
++    redis.time-to-live: 60s
++  kafka:
++    bootstrap-servers: ${KAFKA:localhost:9092}
++    consumer.auto-offset-reset: earliest
++    producer.value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
++management.endpoints.web.exposure.include: health,prometheus
