@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:3306/loans
+    username: ${DB_USER:loans}
+    password: ${DB_PASSWORD:loans}
+  jpa:
+    hibernate.ddl-auto: update
+    open-in-view: false
+  data.redis.host: ${REDIS_HOST:localhost}
+  cache:
+    type: redis
+    redis.time-to-live: 60s
+  kafka:
+    bootstrap-servers: ${KAFKA:localhost:9092}
+    consumer.auto-offset-reset: earliest
+    producer.value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+management.endpoints.web.exposure.include: health,prometheus

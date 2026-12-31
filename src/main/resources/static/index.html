@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loan desk</title><link rel="stylesheet" href="app.css"></head>
+<body class="bg-slate-100 text-slate-900 antialiased">
+<header class="bg-emerald-950 text-white">
+  <div class="mx-auto max-w-6xl px-4 pt-6 pb-24">
+    <p class="text-lg font-bold">Loan desk</p>
+    <h1 class="mt-8 text-sm text-emerald-200">Total approved</h1>
+    <p id="total" class="break-words text-4xl font-bold tabular-nums text-amber-300 sm:text-6xl">…</p>
+    <p id="counts" class="mt-2 text-emerald-100"></p>
+  </div>
+</header>
+<main class="mx-auto -mt-16 grid max-w-6xl gap-6 px-4 pb-12 lg:grid-cols-[22rem_1fr] lg:items-start">
+  <form id="form" class="rounded-2xl bg-white p-5 shadow-lg">
+    <h2 class="text-xl font-bold">New application</h2>
+    <label class="mt-4 block text-sm font-medium">Customer name<input class="field" name="customerName" required maxlength="100" autocomplete="off" pattern=".*\S.*"></label>
+    <label class="mt-4 block text-sm font-medium">Amount (₦)<input class="field" id="amount" name="amount" type="number" inputmode="decimal" min="5000" max="5000000" step="0.01" value="100000" required></label>
+    <label class="mt-4 block text-sm font-medium">Repay over <output id="term"></output><input class="mt-2 w-full accent-emerald-700" id="months" name="months" type="range" min="1" max="36" value="12"></label>
+    <div class="mt-4 rounded-xl bg-amber-50 p-4" aria-live="polite">
+      <p class="text-sm">Monthly repayment</p><p id="monthly" class="text-2xl font-bold tabular-nums"></p>
+      <p id="repay" class="text-sm text-slate-600"></p>
+    </div>
+    <button id="submit" class="btn mt-4 w-full bg-emerald-700 text-white hover:bg-emerald-800">Submit application</button>
+  </form>
+  <section class="min-w-0 rounded-2xl bg-white p-5 shadow-lg">
+    <h2 class="text-xl font-bold">Applications</h2>
+    <input id="search" type="search" class="field" placeholder="Search by customer name" aria-label="Search by customer name">
+    <div id="filters" class="mt-3 flex flex-wrap gap-2"></div>
+    <ul id="rows" class="mt-3 divide-y divide-slate-200"></ul>
+  </section>
+</main>
+<p id="toast" role="status" class="fixed inset-x-4 bottom-4 mx-auto hidden max-w-md rounded-xl px-4 py-3 text-center text-white shadow-xl"></p>
+<script>
+const $ = id => document.getElementById(id);
+const naira = n => new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(n);
+let loans = [], filter = 'ALL', timer;
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function toast(text, failed) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.remove('hidden', 'bg-red-700', 'bg-slate-900');
+  t.classList.add(failed ? 'bg-red-700' : 'bg-slate-900');
+  clearTimeout(timer);
+  timer = setTimeout(() => t.classList.add('hidden'), 4000);
+}
+async function api(path = '', method = 'GET', body) {
+  const res = await fetch('/api/loans' + path, {method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body)});
+  if (!res.ok) {
+    const problem = await res.json().catch(() => ({}));
+    throw new Error(problem.detail || 'Request failed. Check the values and try again.');
+  }
+  return res.json();
+}
+// Same formula and 30% demo rate as LoanService
+function preview() {
+  const amount = +$('amount').value, months = +$('months').value, r = 0.30 / 12;
+  const valid = amount >= 5000 && amount <= 5000000;
+  const payment = amount * r / (1 - Math.pow(1 + r, -months));
+  $('term').textContent = months + (months === 1 ? ' month' : ' months');
+  $('monthly').textContent = valid ? naira(payment) : '–';
+  $('repay').textContent = valid ? `About ${naira(payment * months)} in total at 30% a year` : 'Enter ₦5,000 to ₦5,000,000';
+}
+const badge = {PENDING:'bg-amber-100 text-amber-900', APPROVED:'bg-emerald-100 text-emerald-900', REJECTED:'bg-red-100 text-red-900'};
+
+function render() {
+  $('filters').replaceChildren(...['ALL','PENDING','APPROVED','REJECTED'].map(f => {
+    const count = f === 'ALL' ? loans.length : loans.filter(l => l.status === f).length;
+    const b = el('button', 'btn text-sm ' + (f === filter ? 'bg-emerald-900 text-white' : 'bg-slate-100 hover:bg-slate-200'), `${f[0] + f.slice(1).toLowerCase()} ${count}`);
+    b.setAttribute('aria-pressed', f === filter);
+    b.onclick = () => { filter = f; render(); };
+    return b;
+  }));
+  const q = $('search').value.trim().toLowerCase();
+  const shown = loans.filter(l => (filter === 'ALL' || l.status === filter) && l.customerName.toLowerCase().includes(q));
+  $('rows').replaceChildren(...shown.map(l => {
+    const li = el('li', 'py-4');
+    const top = el('div', 'flex items-start justify-between gap-3');
+    const who = el('div', 'min-w-0');
+    who.append(el('p', 'break-words font-semibold', l.customerName),
+      el('p', 'text-sm text-slate-600', `${naira(l.monthlyPayment)} a month for ${l.months} months`));
+    const money = el('div', 'text-right');
+    money.append(el('p', 'font-bold tabular-nums', naira(l.amount)),
+      el('span', 'inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ' + badge[l.status], l.status.toLowerCase()));
+    top.append(who, money);
+    li.append(top);
+    if (l.status === 'PENDING') {
+      const actions = el('div', 'mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end');
+      actions.append(decideButton(l, 'Reject', 'REJECTED', 'border border-slate-300 hover:bg-slate-50'),
+        decideButton(l, 'Approve', 'APPROVED', 'bg-emerald-700 text-white hover:bg-emerald-800'));
+      li.append(actions);
+    }
+    return li;
+  }));
+  if (!shown.length) $('rows').append(el('li', 'py-10 text-center text-slate-600',
+    loans.length ? 'No applications match. Try another name or filter.' : 'No applications yet. Submit the first one with the form.'));
+}
+// First tap asks for confirmation, second tap decides
+function decideButton(loan, label, status, cls) {
+  const b = el('button', 'btn ' + cls, label);
+  b.onclick = async () => {
+    if (b.textContent === label) {
+      b.textContent = 'Confirm ' + label.toLowerCase();
+      setTimeout(() => b.textContent = label, 3000);
+      return;
+    }
+    b.disabled = true;
+    try { await api('/' + loan.id, 'PATCH', {status}); toast(`Loan ${status.toLowerCase()}`); }
+    catch (e) { toast(e.message, true); }
+    await load();
+  };
+  return b;
+}
+async function load() {
+  try {
+    const [list, s] = await Promise.all([api(), api('/summary')]);
+    loans = list;
+    $('total').textContent = naira(s.approvedAmount);
+    $('counts').textContent = `${s.approved} approved, ${s.pending} waiting for a decision`;
+    render();
+  } catch (e) { toast('Could not load applications. Check the server, then refresh.', true); }
+}
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  $('submit').disabled = true;
+  try {
+    await api('', 'POST', Object.fromEntries(new FormData(e.target)));
+    e.target.reset(); preview(); toast('Application submitted');
+    await load();
+  } catch (err) { toast(err.message, true); }
+  $('submit').disabled = false;
+};
+$('amount').oninput = $('months').oninput = preview;
+$('search').oninput = render;
+preview(); load();
+</script></body></html>

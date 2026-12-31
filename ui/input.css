@@ -1,0 +1,5 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+@layer components {
+  .field { @apply mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-base focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/30; }
+  .btn { @apply rounded-lg px-4 py-2.5 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-50; }
+}
