@@ -15,6 +15,7 @@ public class LoanService {
     public record LoanEvent(Long loanId, String status) {}
 
     private static final double ANNUAL_RATE = 0.30; // demo assumption
+    @org.springframework.beans.factory.annotation.Value("${app.events.enabled:true}") private boolean eventsEnabled;
     private final LoanRepository repo;
     private final KafkaTemplate<String, Object> kafka;
 
@@ -51,7 +52,7 @@ public class LoanService {
 
     // Production would use a transactional outbox so no event is lost.
     private Loan publish(Loan loan) {
-        kafka.send("loan-events", loan.getId().toString(), new LoanEvent(loan.getId(), loan.getStatus().name()));
+        if (eventsEnabled) kafka.send("loan-events", loan.getId().toString(), new LoanEvent(loan.getId(), loan.getStatus().name()));
         return loan;
     }
 }
