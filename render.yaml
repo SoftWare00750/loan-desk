@@ -1,0 +1,17 @@
+databases:
+  - name: loan-db
+    plan: free
+services:
+  - type: web
+    name: loan-desk
+    runtime: docker
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - {key: SPRING_PROFILES_ACTIVE, value: render}
+      - {key: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=70"}
+      - {key: DB_HOST, fromDatabase: {name: loan-db, property: host}}
+      - {key: DB_PORT, fromDatabase: {name: loan-db, property: port}}
+      - {key: DB_NAME, fromDatabase: {name: loan-db, property: database}}
+      - {key: DB_USER, fromDatabase: {name: loan-db, property: user}}
+      - {key: DB_PASSWORD, fromDatabase: {name: loan-db, property: password}}
