@@ -7,3 +7,11 @@
   .bar::-webkit-progress-value { @apply bg-leaf; }
   .bar::-moz-progress-bar { @apply bg-leaf; }
 }
+.cap { @apply text-[10px] font-semibold uppercase tracking-widest text-slate-500; }
+.bg-navy .cap { @apply text-slate-400; }
+.slider { @apply h-8 w-full appearance-none bg-transparent; }
+.slider::-webkit-slider-runnable-track { @apply h-1 rounded; }
+.slider::-webkit-slider-thumb { @apply -mt-3 h-7 w-7 appearance-none rounded-full border-4 border-solid border-leaf bg-white shadow; }
+.slider::-moz-range-track { @apply h-1 rounded bg-sand; }
+.slider::-moz-range-progress { @apply h-1 bg-leaf; }
+.slider::-moz-range-thumb { @apply h-5 w-5 rounded-full border-4 border-solid border-leaf bg-white; }

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Loan desk</title><link rel="stylesheet" href="app.css"></head>
+<title>Loan desk</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@300;400;500&display=swap"><link rel="stylesheet" href="app.css"></head>
 <body class="bg-cream text-navy antialiased">
 <div id="app"></div>
 <p id="toast" role="status" class="fixed inset-x-4 bottom-24 z-10 mx-auto hidden max-w-md rounded-xl bg-navy px-4 py-3 text-center text-white shadow-xl lg:bottom-6"></p>
@@ -27,8 +27,11 @@ async function refresh() {
   [loans, payments] = await Promise.all([api('loans'), me.officer ? [] : api('loans/payments')]);
   render();
 }
-const card = (body, cls = 'bg-white') => `<section class="rounded-3xl p-5 shadow-sm ${cls}">${body}</section>`;
-const label = t => `<p class="text-xs font-semibold uppercase tracking-widest text-slate-500">${t}</p>`;
+const card = (body, cls = 'bg-white') => `<section class="rounded-2xl p-5 shadow-sm ${cls}">${body}</section>`;
+const label = t => `<p class="cap">${t}</p>`;
+const svg = (d, cls = 'h-6 w-6') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const icons = {home:'M4 10l8-7 8 7v11h-5v-6H9v6H4z', offers:'M3 3h8l10 10-8 8L3 11zM7.5 7.5h.01', pay:'M4 8h15l-4-4M20 16H5l4 4', profile:'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-4 4-6 8-6s7 2 8 6', send:'M21 3L3 10l8 3 3 8zM11 13l10-10', wallet:'M4 6h14a2 2 0 012 2v10H4zM4 6V5a2 2 0 012-2h10M15 13h2', history:'M4 12a8 8 0 108-8 8 8 0 00-6 3M4 4v4h4M12 8v5l3 2'};
+const money = n => { const [a, b] = naira(n).split('.'); return `${a}<span class="text-[0.6em] text-current opacity-60">.${b}</span>`; };
 const active = () => loans.filter(l => l.status === 'APPROVED' && l.paid < l.totalRepayable);
 function nextDue(l) {
   const d = new Date(l.createdAt);
@@ -47,34 +50,38 @@ const views = {
   home() {
     if (me.officer) {
       const pending = loans.filter(l => l.status === 'PENDING');
-      return card(`<p class="text-slate-300">Waiting for a decision</p><p class="text-5xl font-light">${pending.length}</p>`, 'bg-navy text-white') +
+      return card(`<p class="text-slate-300">Waiting for a decision</p><p class="font-display text-5xl font-light">${pending.length}</p>`, 'bg-navy text-white') +
         list('All applications', loans.map(loanRow), 'No applications yet.');
     }
     const a = active(), total = a.reduce((s, l) => s + l.totalRepayable, 0), paid = a.reduce((s, l) => s + l.paid, 0);
     const pct = total ? Math.round(paid / total * 100) : 0;
-    return `<div class="grid items-start gap-5 xl:grid-cols-2"><div class="space-y-5">` +
-      card(`<p class="text-slate-300">Outstanding balance</p><p class="break-words text-5xl font-light tabular-nums">${naira(total - paid)}</p>
-        <div class="mt-6 flex justify-between text-xs uppercase tracking-widest"><span class="text-emerald-300">Paid ${pct}%</span><span class="text-slate-300">${naira(total - paid)} to go</span></div>
-        <progress class="bar mt-2" max="100" value="${pct}"></progress>
-        <div class="mt-5 border-t border-white/10 pt-4">${a[0] ? `<p class="text-slate-300">Next payment</p><div class="flex flex-wrap justify-between gap-2"><p class="text-2xl">${naira(Math.min(a[0].monthlyPayment, a[0].totalRepayable - a[0].paid))}</p><span class="rounded-full bg-amber-400/20 px-3 py-1 text-sm text-amber-300">Due ${nextDue(a[0])}</span></div>` : '<p class="text-slate-300">No payment due.</p>'}</div>`, 'bg-navy text-white') +
-      `<div class="grid grid-cols-3 gap-3">${[['pay','↗','Pay'],['apply','＋','Borrow'],['pay','↺','History']].map(([p,i,t]) => `<button class="btn bg-white py-4 shadow-sm" data-go="${p}"><span class="block text-2xl" aria-hidden="true">${i}</span>${t}</button>`).join('')}</div></div>` +
-      list('Your applications', loans.map(loanRow), 'No loans yet. Choose Borrow to apply.') + '</div>';
+    const recent = payments.slice(0, 3).map(p => `<li class="flex items-center gap-3 rounded-2xl bg-white p-4 shadow-sm"><span class="rounded-full bg-emerald-50 p-2 text-leaf">${svg('M5 12l4 4 10-10','h-4 w-4')}</span><div class="min-w-0 flex-1"><p class="text-sm font-medium">Payment Received</p><p class="text-xs text-slate-500">${day(p.paidAt)}</p></div><p class="text-sm font-semibold">-${naira(p.amount)}</p></li>`).join('');
+    return `<div class="grid items-start gap-6 lg:grid-cols-2"><div class="space-y-6">
+      <section class="rounded-2xl bg-navy p-5 text-white shadow-lg"><p class="text-xs text-slate-300">Outstanding Balance</p><p class="break-words font-display text-4xl font-light sm:text-5xl">${money(total - paid)}</p>
+        <div class="cap mt-5 flex justify-between gap-2"><span class="text-emerald-400">Paid ${pct}%</span><span>${naira(total - paid)} to go</span></div><progress class="bar mt-2" max="100" value="${pct}"></progress>
+        <div class="mt-5 border-t border-white/10 pt-4"><p class="text-xs text-slate-300">Next Payment</p>${a[0] ? `<div class="flex flex-wrap items-center justify-between gap-2"><p class="font-display text-xl">${naira(Math.min(a[0].monthlyPayment, a[0].totalRepayable - a[0].paid))}</p><span class="rounded-full bg-amber-400/15 px-3 py-1 text-xs text-amber-300">❶ Due ${nextDue(a[0])}</span></div>` : '<p>No payment due</p>'}</div></section>
+      <div>${label('Actions')}<div class="mt-3 grid grid-cols-3 gap-3">${[['pay','send','Pay'],['apply','wallet','Borrow'],['pay','history','History']].map(([p,i,t]) => `<button class="btn flex flex-col items-center gap-2 bg-white py-4 shadow-sm" data-go="${p}">${svg(icons[i])}${t}</button>`).join('')}</div></div></div>
+      <div class="space-y-6"><div>${label('Recent')}<ul class="mt-3 space-y-2">${recent || '<li class="rounded-2xl bg-white p-4 text-sm text-slate-500 shadow-sm">No payments yet.</li>'}</ul></div>${list('Your applications', loans.map(loanRow), 'Choose Borrow to apply.')}</div></div>`;
   },
   offers() {
-    return `<div class="max-w-xl">${card(`<h2 class="text-xl font-semibold">Personal loan</h2><p class="text-slate-500">Flexible funding for any purpose</p>
-      <div class="mt-5">${label('Limit up to')}<p class="text-4xl font-light">₦5,000,000</p></div>
-      <div class="mt-4 grid grid-cols-2 gap-3"><div class="rounded-2xl bg-cream p-3">${label('Rate a year')}<p class="text-lg text-leaf">30%</p></div><div class="rounded-2xl bg-cream p-3">${label('Fee')}<p class="text-lg">₦0.00</p></div></div>
-      <div class="mt-4">${label('Preferred term')}<div class="mt-2 grid grid-cols-3 gap-2">${[12,24,36].map(n => `<button class="btn ${n === term ? 'bg-navy text-white' : 'bg-sand'}" aria-pressed="${n === term}" data-term="${n}">${n} mo</button>`).join('')}</div></div>
-      <button class="btn mt-5 w-full bg-leaf py-4 text-white" data-go="apply">Customise loan →</button>`)}</div>`;
+    return `<p class="flex items-center gap-2 text-sm text-slate-500"><span class="text-leaf" aria-hidden="true">✦</span>Top picks for your credit profile</p>
+      <div class="grid items-start gap-5 lg:grid-cols-2">${card(`<h2 class="font-medium">Personal Loan</h2><p class="text-xs text-slate-500">Flexible funding for any purpose</p>
+      <div class="mt-5">${label('Limit up to')}<p class="font-display text-4xl font-light">₦5,000,000</p></div>
+      <div class="mt-3 grid grid-cols-2 gap-3"><div class="rounded-2xl bg-cream p-3">${label('APR from')}<p class="font-semibold text-leaf">30%</p></div><div class="rounded-2xl bg-cream p-3">${label('Fee')}<p class="font-semibold">₦0.00</p></div></div>
+      <div class="mt-4">${label('Preferred term')}<div class="mt-2 grid grid-cols-3 gap-2">${[12,24,36].map(n => `<button class="btn rounded-full ${n === term ? 'bg-navy text-white' : 'bg-sand'}" aria-pressed="${n === term}" data-term="${n}">${n} mo</button>`).join('')}</div></div>
+      <button class="btn mt-5 w-full bg-leaf py-4 text-white" data-go="apply">Customize Loan →</button>`)}
+      ${card(`<div class="flex items-center justify-between gap-3"><div><p class="font-medium">Credit Increase</p><p class="text-xs text-slate-500">Up to ₦500,000 more available</p></div><button class="h-10 w-10 shrink-0 rounded-full bg-sand text-2xl font-light" id="increase" aria-label="Request a credit increase">+</button></div>`)}</div>`;
   },
   apply() {
-    return `<form id="apply" class="mx-auto max-w-xl space-y-5 text-center">${label('How much do you need?')}
-      <label class="flex items-center justify-center text-5xl font-light">₦<input id="amount" aria-label="Loan amount" type="number" min="5000" max="5000000" step="0.01" required value="${amount}" class="w-64 bg-transparent text-center"></label>
-      <input id="slider" aria-label="Amount slider" type="range" min="5000" max="5000000" step="5000" value="${amount}" class="w-full accent-leaf">
-      <div class="flex justify-between text-sm text-slate-500"><span>₦5,000</span><span>₦5,000,000</span></div>
-      ${card(`<div class="flex flex-wrap justify-between gap-3 text-left"><div>${label('Monthly payment')}<p id="monthly" class="text-2xl"></p></div><div>${label('Total interest')}<p id="interest" class="text-2xl"></p></div></div>
-        <label class="mt-4 block text-left text-sm">Term: <output id="termOut">${term}</output> months<input id="term" type="range" min="1" max="36" value="${term}" class="w-full accent-leaf"></label>`)}
-      <button class="btn w-full bg-leaf py-4 uppercase text-white">Apply for this loan</button></form>`;
+    return `<form id="apply" class="mx-auto flex max-w-md flex-col gap-6 text-center">
+      <div class="flex items-center"><button type="button" class="h-10 w-10 rounded-full bg-white text-2xl font-light" data-go="home" aria-label="Close">×</button><div class="mx-auto flex gap-1 pr-10" aria-hidden="true"><i class="h-0.5 w-6 bg-leaf"></i><i class="h-0.5 w-6 bg-sand"></i><i class="h-0.5 w-6 bg-sand"></i></div></div>
+      <h1 class="cap mt-4 text-sm">How much do you need?</h1>
+      <div><label class="flex items-start justify-center font-display font-light"><span class="mt-2 text-xl text-slate-500">₦</span><input id="amount" aria-label="Loan amount" inputmode="numeric" required value="${amount.toLocaleString('en-NG')}" class="min-w-0 max-w-full bg-transparent text-center text-6xl"></label><p class="text-sm text-leaf">Personal Loan Plan</p></div>
+      <div><input id="slider" aria-label="Amount slider" type="range" min="5000" max="5000000" step="5000" value="${amount}" class="slider"><div class="flex justify-between text-xs text-slate-500"><span>₦5,000</span><span>₦5,000,000</span></div></div>
+      <section class="divide-y divide-sand rounded-2xl bg-white text-left shadow-sm"><div class="flex flex-wrap justify-between gap-2 p-4"><div>${label('Monthly payment')}<p id="monthly" class="font-display text-2xl"></p></div><div class="text-right">${label('APR')}<p class="font-display text-2xl text-leaf">30%</p></div></div>
+        <div class="flex flex-wrap justify-between gap-2 p-4"><button type="button" id="cycle" class="text-left">${label('Term')}<span class="font-medium">${term} Months ▾</span></button><div class="text-right">${label('Total interest')}<p id="interest" class="font-medium"></p></div></div></section>
+      <button class="btn w-full bg-leaf py-4 uppercase text-white">Apply for this loan</button>
+      <p class="text-xs text-slate-500">No impact on your credit score to see your final rate</p></form>`;
   },
   pay() {
     return `<div class="grid items-start gap-5 xl:grid-cols-2">` +
@@ -98,16 +105,20 @@ function authView() {
 }
 function shell() {
   const pages = me.officer ? ['home','profile'] : ['home','offers','pay','profile'];
-  const nav = pages.map(p => `<button class="btn w-full capitalize lg:text-left ${page === p ? 'bg-sand text-leaf' : 'text-slate-500'}" data-go="${p}">${p}</button>`).join('');
-  const title = {home:`Hi, ${esc(me.name.split(' ')[0])}`, offers:'Loan offers', apply:'New application', pay:'Payments', profile:'Profile'}[page];
-  return `<div class="lg:flex"><nav class="fixed inset-x-0 bottom-0 z-10 flex gap-1 border-t border-sand bg-white p-2 lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-t-0 lg:p-4"><p class="mb-6 hidden px-4 text-xl font-bold lg:block">Loan desk</p>${nav}</nav>
-    <main class="mx-auto w-full min-w-0 max-w-5xl space-y-5 p-4 pb-24 lg:p-10"><h1 class="text-3xl font-semibold">${title}</h1>${views[page]()}</main></div>`;
+  const nav = pages.map(p => `<button class="flex flex-1 flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-semibold uppercase tracking-widest lg:flex-none lg:flex-row lg:gap-3 lg:px-4 lg:text-xs ${page === p ? 'text-navy lg:bg-sand' : 'text-slate-500'}" data-go="${p}">${svg(icons[p],'h-5 w-5')}${p}<i class="h-1 w-1 rounded-full lg:ml-auto ${page === p ? 'bg-leaf' : ''}"></i></button>`).join('');
+  const first = esc(me.name.split(' ')[0]), hour = new Date().getHours();
+  const header = {apply: '', home: `<header class="flex items-center justify-between"><div><p class="text-xs text-slate-500">Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}</p><h1 class="font-display text-2xl">Hi, ${first}</h1></div><button class="h-10 w-10 rounded-full bg-navy text-white" data-go="profile" aria-label="Profile">${first.charAt(0)}</button></header>`}[page]
+    ?? `<header class="flex items-center gap-3"><button class="h-10 w-10 rounded-full bg-white text-xl" data-go="home" aria-label="Back">←</button><h1 class="font-display text-xl">${{offers:'Qualified Offers', pay:'Payments', profile:'Profile'}[page]}</h1></header>`;
+  return `<div class="lg:flex"><nav class="fixed inset-x-0 bottom-0 z-10 gap-1 bg-cream px-2 pt-1 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:bg-white lg:p-4 ${page === 'apply' ? 'hidden' : 'flex'}"><p class="mb-6 hidden px-4 font-display text-xl lg:block">Loan desk</p>${nav}</nav>
+    <main class="mx-auto w-full min-w-0 max-w-5xl space-y-5 p-5 pb-28 lg:p-10">${header}${views[page]()}</main></div>`;
 }
 function preview() {
-  const a = +$('amount').value, ok = a >= 5000 && a <= 5000000, m = monthly(a, term);
-  $('monthly').textContent = ok ? naira(m) : '–';
-  $('interest').textContent = ok ? naira(m * term - a) : '–';
-  $('termOut').textContent = term;
+  const ok = amount >= 5000 && amount <= 5000000, m = monthly(amount, term);
+  $('monthly').innerHTML = ok ? money(m) : '–';
+  $('interest').textContent = ok ? naira(m * term - amount) : '–';
+  const at = Math.min(100, Math.max(0, (amount - 5000) / 49950));
+  $('slider').style.background = `linear-gradient(90deg,#1c9565 ${at}%,#eeebdf ${at}%) center/100% 4px no-repeat`;
+  $('amount').style.width = ($('amount').value.length || 1) + 'ch';
 }
 function render() {
   $('app').innerHTML = me ? shell() : authView();
@@ -116,9 +127,8 @@ function render() {
 const go = p => { page = p; render(); scrollTo(0, 0); };
 
 document.addEventListener('input', e => {
-  if (e.target.id === 'slider') $('amount').value = amount = +e.target.value;
-  else if (e.target.id === 'amount') $('slider').value = amount = +e.target.value;
-  else if (e.target.id === 'term') term = +e.target.value;
+  if (e.target.id === 'slider') { amount = +e.target.value; $('amount').value = amount.toLocaleString('en-NG'); }
+  else if (e.target.id === 'amount') $('slider').value = amount = +e.target.value.replace(/[^0-9.]/g, '');
   else return;
   preview();
 });
@@ -126,7 +136,9 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b) return;
   const d = b.dataset;
-  if (b.id === 'swap') { joining = !joining; render(); }
+  if (b.id === 'cycle') { term = term === 12 ? 24 : term === 24 ? 36 : 12; render(); }
+  else if (b.id === 'increase') toast('Credit increases are not available yet');
+  else if (b.id === 'swap') { joining = !joining; render(); }
   else if (d.go) go(d.go);
   else if (d.term) { term = +d.term; render(); }
   else if (b.id === 'logout' || d.pay || d.decide) {
@@ -142,7 +154,8 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('submit', async e => {
   e.preventDefault();
-  const button = e.target.querySelector('button');
+  const button = e.target.querySelector('button:not([type=button])');
+  if (e.target.id === 'apply' && !(amount >= 5000 && amount <= 5000000)) return toast('Enter an amount from ₦5,000 to ₦5,000,000');
   button.disabled = true;
   try {
     if (e.target.id === 'auth') {

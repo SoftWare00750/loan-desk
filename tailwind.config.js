@@ -1,1 +1,1 @@
-module.exports={content:["src/main/resources/static/index.html"],theme:{extend:{colors:{navy:"#14203a",leaf:"#168a5b",cream:"#f8f7f2",sand:"#eeebdf"}}}}
+module.exports={content:["src/main/resources/static/index.html"],theme:{extend:{fontFamily:{sans:["Inter","system-ui","sans-serif"],display:["Space Grotesk","system-ui","sans-serif"]},colors:{navy:"#14203a",leaf:"#1c9565",cream:"#f8f7f2",sand:"#eeebdf"}}}}
