@@ -8,6 +8,8 @@ services:
     plan: free
     healthCheckPath: /actuator/health
     envVars:
+      - {key: OFFICER_EMAIL, sync: false}
+      - {key: OFFICER_PASSWORD, sync: false}
       - {key: SPRING_PROFILES_ACTIVE, value: render}
       - {key: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=70"}
       - {key: DB_HOST, fromDatabase: {name: loan-db, property: host}}

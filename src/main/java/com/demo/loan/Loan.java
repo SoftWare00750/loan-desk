@@ -16,6 +16,8 @@ public class Loan {
     private BigDecimal monthlyPayment;
     @Enumerated(EnumType.STRING) private Status status = Status.PENDING;
     private Instant createdAt = Instant.now();
+    private String owner;
+    private BigDecimal paid; // null on rows created before payments existed
 
     protected Loan() {}
 
@@ -32,6 +34,21 @@ public class Loan {
         status = decision;
     }
 
+    public void assignTo(String email) { owner = email; }
+
+    /** Records one instalment, or whatever is left if that is smaller. */
+    public BigDecimal payInstalment() {
+        BigDecimal left = getTotalRepayable().subtract(getPaid());
+        if (status != Status.APPROVED || left.signum() <= 0)
+            throw new IllegalStateException("There is nothing to pay on this loan");
+        BigDecimal due = monthlyPayment.min(left);
+        paid = getPaid().add(due);
+        return due;
+    }
+
+    public String getOwner() { return owner; }
+    public BigDecimal getPaid() { return paid == null ? BigDecimal.ZERO : paid; }
+    public BigDecimal getTotalRepayable() { return monthlyPayment.multiply(BigDecimal.valueOf(months)); }
     public Long getId() { return id; }
     public String getCustomerName() { return customerName; }
     public BigDecimal getAmount() { return amount; }

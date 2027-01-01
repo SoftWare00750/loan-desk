@@ -6,7 +6,9 @@ Metrics: /actuator/prometheus
 
 API: GET/POST /api/loans, PATCH /api/loans/{id}, GET /api/loans/summary
 
-Demo limits: no authentication, fixed 30% annual rate, no database migrations,
+Accounts: customers register in the app. Set OFFICER_EMAIL and OFFICER_PASSWORD to create the loan officer.
+
+Demo limits: simulated payments, no login rate limit, sessions end on restart, fixed 30% annual rate, no database migrations,
 events are not guaranteed (needs an outbox), no AWS/EKS or Grafana setup.
 
 After changing classes in index.html, rebuild the CSS:

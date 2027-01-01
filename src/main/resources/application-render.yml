@@ -6,3 +6,5 @@ spring:
   kafka.listener.auto-startup: false
 app.events.enabled: false
 management.health.redis.enabled: false
+
+server.servlet.session.cookie.secure: true
