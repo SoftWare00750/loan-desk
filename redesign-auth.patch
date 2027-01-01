@@ -1,0 +1,852 @@
+diff --git a/README.md b/README.md
+index b0ef7bd..6234116 100644
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,9 @@ Metrics: /actuator/prometheus
+ 
+ API: GET/POST /api/loans, PATCH /api/loans/{id}, GET /api/loans/summary
+ 
+-Demo limits: no authentication, fixed 30% annual rate, no database migrations,
++Accounts: customers register in the app. Set OFFICER_EMAIL and OFFICER_PASSWORD to create the loan officer.
++
++Demo limits: simulated payments, no login rate limit, sessions end on restart, fixed 30% annual rate, no database migrations,
+ events are not guaranteed (needs an outbox), no AWS/EKS or Grafana setup.
+ 
+ After changing classes in index.html, rebuild the CSS:
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 0125dbc..4d68d68 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -2,7 +2,7 @@ services:
+   app:
+     build: .
+     ports: ["8080:8080"]
+-    environment: {DB_HOST: mysql, REDIS_HOST: redis, KAFKA: "kafka:9092"}
++    environment: {DB_HOST: mysql, REDIS_HOST: redis, KAFKA: "kafka:9092", OFFICER_EMAIL: officer@example.com, OFFICER_PASSWORD: change-me-123}
+     depends_on:
+       mysql: {condition: service_healthy}
+       redis: {condition: service_started}
+diff --git a/pom.xml b/pom.xml
+index e52d771..cde865f 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -4,6 +4,7 @@
+   <groupId>com.demo</groupId><artifactId>loan-desk</artifactId><version>1.0.0</version>
+   <properties><java.version>21</java.version></properties>
+   <dependencies>
++    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>
+     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
+diff --git a/render-fix-2.patch b/render-fix-2.patch
+deleted file mode 100644
+index d1bbc99..0000000
+--- a/render-fix-2.patch
++++ /dev/null
+@@ -1,57 +0,0 @@
+-diff --git a/pom.xml b/pom.xml
+-index a91bde6..e52d771 100644
+---- a/pom.xml
+-+++ b/pom.xml
+-@@ -3,8 +3,8 @@
+-   <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.5</version></parent>
+-   <groupId>com.demo</groupId><artifactId>loan-desk</artifactId><version>1.0.0</version>
+-   <properties><java.version>21</java.version></properties>
+--  <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+-   <dependencies>
+-+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+-     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+-     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
+-     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+-diff --git a/src/main/resources/application-render.yml b/src/main/resources/application-render.yml
+-new file mode 100644
+-index 0000000..11a3721
+---- /dev/null
+-+++ b/src/main/resources/application-render.yml
+-@@ -0,0 +1,8 @@
+-+server.port: ${PORT:8080}
+-+spring:
+-+  datasource:
+-+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
+-+  cache.type: simple
+-+  kafka.listener.auto-startup: false
+-+app.events.enabled: false
+-+management.health.redis.enabled: false
+-diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+-index be19342..086e6a1 100644
+---- a/src/main/resources/application.yml
+-+++ b/src/main/resources/application.yml
+-@@ -1,8 +1,17 @@
+--server.port: ${PORT:8080}
+- spring:
+-   datasource:
+--    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
+--  cache.type: simple
+--  kafka.listener.auto-startup: false
+--app.events.enabled: false
+--management.health.redis.enabled: false
+-\ No newline at end of file
+-+    url: jdbc:mysql://${DB_HOST:localhost}:3306/loans
+-+    username: ${DB_USER:loans}
+-+    password: ${DB_PASSWORD:loans}
+-+  jpa:
+-+    hibernate.ddl-auto: update
+-+    open-in-view: false
+-+  data.redis.host: ${REDIS_HOST:localhost}
+-+  cache:
+-+    type: redis
+-+    redis.time-to-live: 60s
+-+  kafka:
+-+    bootstrap-servers: ${KAFKA:localhost:9092}
+-+    consumer.auto-offset-reset: earliest
+-+    producer.value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+-+management.endpoints.web.exposure.include: health,prometheus
+diff --git a/render.yaml b/render.yaml
+index 291817f..992de30 100644
+--- a/render.yaml
++++ b/render.yaml
+@@ -8,6 +8,8 @@ services:
+     plan: free
+     healthCheckPath: /actuator/health
+     envVars:
++      - {key: OFFICER_EMAIL, sync: false}
++      - {key: OFFICER_PASSWORD, sync: false}
+       - {key: SPRING_PROFILES_ACTIVE, value: render}
+       - {key: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=70"}
+       - {key: DB_HOST, fromDatabase: {name: loan-db, property: host}}
+diff --git a/src/main/java/com/demo/loan/Account.java b/src/main/java/com/demo/loan/Account.java
+new file mode 100644
+index 0000000..7439eea
+--- /dev/null
++++ b/src/main/java/com/demo/loan/Account.java
+@@ -0,0 +1,26 @@
++package com.demo.loan;
++
++import jakarta.persistence.*;
++
++@Entity
++public class Account {
++    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
++    @Column(unique = true, nullable = false) private String email;
++    private String name;
++    private String passwordHash;
++    private boolean officer;
++
++    protected Account() {}
++
++    public Account(String email, String name, String passwordHash, boolean officer) {
++        this.email = email;
++        this.name = name;
++        this.passwordHash = passwordHash;
++        this.officer = officer;
++    }
++
++    public String getEmail() { return email; }
++    public String getName() { return name; }
++    public String getPasswordHash() { return passwordHash; }
++    public boolean isOfficer() { return officer; }
++}
+diff --git a/src/main/java/com/demo/loan/AccountRepository.java b/src/main/java/com/demo/loan/AccountRepository.java
+new file mode 100644
+index 0000000..dc2ef59
+--- /dev/null
++++ b/src/main/java/com/demo/loan/AccountRepository.java
+@@ -0,0 +1,8 @@
++package com.demo.loan;
++
++import java.util.Optional;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface AccountRepository extends JpaRepository<Account, Long> {
++    Optional<Account> findByEmail(String email);
++}
+diff --git a/src/main/java/com/demo/loan/AuthController.java b/src/main/java/com/demo/loan/AuthController.java
+new file mode 100644
+index 0000000..2bd387e
+--- /dev/null
++++ b/src/main/java/com/demo/loan/AuthController.java
+@@ -0,0 +1,75 @@
++package com.demo.loan;
++
++import jakarta.servlet.http.*;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.*;
++import java.util.List;
++import java.util.Locale;
++import org.springframework.dao.DataIntegrityViolationException;
++import org.springframework.http.HttpStatus;
++import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
++import org.springframework.security.core.Authentication;
++import org.springframework.security.core.authority.SimpleGrantedAuthority;
++import org.springframework.security.core.context.SecurityContext;
++import org.springframework.security.core.context.SecurityContextHolder;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
++import org.springframework.web.bind.annotation.*;
++import org.springframework.web.server.ResponseStatusException;
++
++@RestController
++@RequestMapping("/api/auth")
++public class AuthController {
++    public record Register(@NotBlank @Size(max = 100) String name, @NotBlank @Email String email,
++            @NotNull @Size(min = 8, max = 64) String password) {}
++    public record Login(@NotBlank String email, @NotBlank @Size(max = 64) String password) {}
++    public record Me(String name, String email, boolean officer) {}
++
++    private final AccountRepository accounts;
++    private final PasswordEncoder encoder;
++
++    public AuthController(AccountRepository accounts, PasswordEncoder encoder) {
++        this.accounts = accounts;
++        this.encoder = encoder;
++    }
++
++    @PostMapping("/register")
++    public Me register(@Valid @RequestBody Register r, HttpServletRequest req, HttpServletResponse res) {
++        String email = r.email().trim().toLowerCase(Locale.ROOT);
++        try {
++            return signIn(accounts.saveAndFlush(
++                    new Account(email, r.name().trim(), encoder.encode(r.password()), false)), req, res);
++        } catch (DataIntegrityViolationException e) {
++            throw new ResponseStatusException(HttpStatus.CONFLICT, "That email already has an account. Sign in instead.");
++        }
++    }
++
++    @PostMapping("/login")
++    public Me login(@Valid @RequestBody Login l, HttpServletRequest req, HttpServletResponse res) {
++        Account account = accounts.findByEmail(l.email().trim().toLowerCase(Locale.ROOT))
++                .filter(a -> encoder.matches(l.password(), a.getPasswordHash()))
++                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Wrong email or password."));
++        return signIn(account, req, res);
++    }
++
++    @GetMapping("/me")
++    public Me me(Authentication auth) { return view(accounts.findByEmail(auth.getName()).orElseThrow()); }
++
++    @PostMapping("/logout")
++    public void logout(HttpServletRequest req) {
++        HttpSession session = req.getSession(false);
++        if (session != null) session.invalidate();
++    }
++
++    private Me signIn(Account a, HttpServletRequest req, HttpServletResponse res) {
++        if (req.getSession(false) != null) req.changeSessionId();
++        SecurityContext context = SecurityContextHolder.createEmptyContext();
++        context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(a.getEmail(), null,
++                List.of(new SimpleGrantedAuthority(a.isOfficer() ? "ROLE_OFFICER" : "ROLE_CUSTOMER"))));
++        SecurityContextHolder.setContext(context);
++        new HttpSessionSecurityContextRepository().saveContext(context, req, res);
++        return view(a);
++    }
++
++    private static Me view(Account a) { return new Me(a.getName(), a.getEmail(), a.isOfficer()); }
++}
+diff --git a/src/main/java/com/demo/loan/Loan.java b/src/main/java/com/demo/loan/Loan.java
+index 23d4120..cff57ce 100644
+--- a/src/main/java/com/demo/loan/Loan.java
++++ b/src/main/java/com/demo/loan/Loan.java
+@@ -16,6 +16,8 @@ public class Loan {
+     private BigDecimal monthlyPayment;
+     @Enumerated(EnumType.STRING) private Status status = Status.PENDING;
+     private Instant createdAt = Instant.now();
++    private String owner;
++    private BigDecimal paid; // null on rows created before payments existed
+ 
+     protected Loan() {}
+ 
+@@ -32,6 +34,21 @@ public class Loan {
+         status = decision;
+     }
+ 
++    public void assignTo(String email) { owner = email; }
++
++    /** Records one instalment, or whatever is left if that is smaller. */
++    public BigDecimal payInstalment() {
++        BigDecimal left = getTotalRepayable().subtract(getPaid());
++        if (status != Status.APPROVED || left.signum() <= 0)
++            throw new IllegalStateException("There is nothing to pay on this loan");
++        BigDecimal due = monthlyPayment.min(left);
++        paid = getPaid().add(due);
++        return due;
++    }
++
++    public String getOwner() { return owner; }
++    public BigDecimal getPaid() { return paid == null ? BigDecimal.ZERO : paid; }
++    public BigDecimal getTotalRepayable() { return monthlyPayment.multiply(BigDecimal.valueOf(months)); }
+     public Long getId() { return id; }
+     public String getCustomerName() { return customerName; }
+     public BigDecimal getAmount() { return amount; }
+diff --git a/src/main/java/com/demo/loan/LoanController.java b/src/main/java/com/demo/loan/LoanController.java
+index f2b7fe5..e00926c 100644
+--- a/src/main/java/com/demo/loan/LoanController.java
++++ b/src/main/java/com/demo/loan/LoanController.java
+@@ -7,30 +7,43 @@ import java.util.List;
+ import java.util.NoSuchElementException;
+ import org.springframework.dao.OptimisticLockingFailureException;
+ import org.springframework.http.*;
++import org.springframework.security.core.Authentication;
+ import org.springframework.web.bind.annotation.*;
+ 
+ @RestController
+ @RequestMapping("/api/loans")
+ public class LoanController {
+     public record Application(
+-            @NotBlank @Size(max = 100) String customerName,
+             @NotNull @DecimalMin("5000") @DecimalMax("5000000") @Digits(integer = 7, fraction = 2) BigDecimal amount,
+             @Min(1) @Max(36) int months) {}
+     public record Decision(@NotNull Loan.Status status) {}
+ 
+     private final LoanService service;
++    private final AccountRepository accounts;
+ 
+-    public LoanController(LoanService service) { this.service = service; }
++    public LoanController(LoanService service, AccountRepository accounts) {
++        this.service = service;
++        this.accounts = accounts;
++    }
+ 
+-    @GetMapping public List<Loan> list() { return service.list(); }
++    @GetMapping public List<Loan> list(Authentication auth) {
++        boolean officer = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OFFICER"));
++        return service.list(auth.getName(), officer);
++    }
+ 
+     @GetMapping("/summary") public LoanService.Summary summary() { return service.summary(); }
+ 
++    @GetMapping("/payments") public List<Payment> payments(Authentication auth) { return service.payments(auth.getName()); }
++
+     @PostMapping @ResponseStatus(HttpStatus.CREATED)
+-    public Loan apply(@Valid @RequestBody Application a) {
+-        return service.apply(a.customerName(), a.amount(), a.months());
++    public Loan apply(@Valid @RequestBody Application a, Authentication auth) {
++        String name = accounts.findByEmail(auth.getName()).orElseThrow().getName();
++        return service.apply(auth.getName(), name, a.amount(), a.months());
+     }
+ 
++    @PostMapping("/{id}/pay")
++    public Payment pay(@PathVariable Long id, Authentication auth) { return service.pay(id, auth.getName()); }
++
+     @PatchMapping("/{id}")
+     public Loan decide(@PathVariable Long id, @Valid @RequestBody Decision d) {
+         return service.decide(id, d.status());
+@@ -41,6 +54,6 @@ public class LoanController {
+ 
+     @ExceptionHandler({IllegalStateException.class, OptimisticLockingFailureException.class})
+     ProblemDetail conflict(Exception e) {
+-        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "This loan has already been decided. Refresh the list.");
++        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "This loan has changed. Refresh and try again.");
+     }
+ }
+diff --git a/src/main/java/com/demo/loan/LoanRepository.java b/src/main/java/com/demo/loan/LoanRepository.java
+index f9067aa..b47edad 100644
+--- a/src/main/java/com/demo/loan/LoanRepository.java
++++ b/src/main/java/com/demo/loan/LoanRepository.java
+@@ -5,6 +5,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
+ import org.springframework.data.jpa.repository.Query;
+ 
+ public interface LoanRepository extends JpaRepository<Loan, Long> {
++    java.util.List<Loan> findByOwnerOrderByIdDesc(String owner);
++
+     long countByStatus(Loan.Status status);
+ 
+     @Query("select coalesce(sum(l.amount), 0) from Loan l where l.status = com.demo.loan.Loan.Status.APPROVED")
+diff --git a/src/main/java/com/demo/loan/LoanService.java b/src/main/java/com/demo/loan/LoanService.java
+index bcf4186..02cb4db 100644
+--- a/src/main/java/com/demo/loan/LoanService.java
++++ b/src/main/java/com/demo/loan/LoanService.java
+@@ -8,6 +8,7 @@ import org.springframework.cache.annotation.*;
+ import org.springframework.data.domain.Sort;
+ import org.springframework.kafka.core.KafkaTemplate;
+ import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
+ 
+ @Service
+ public class LoanService {
+@@ -18,8 +19,10 @@ public class LoanService {
+     @org.springframework.beans.factory.annotation.Value("${app.events.enabled:true}") private boolean eventsEnabled;
+     private final LoanRepository repo;
+     private final KafkaTemplate<String, Object> kafka;
++    private final PaymentRepository payments;
+ 
+-    public LoanService(LoanRepository repo, KafkaTemplate<String, Object> kafka) {
++    public LoanService(LoanRepository repo, KafkaTemplate<String, Object> kafka, PaymentRepository payments) {
++        this.payments = payments;
+         this.repo = repo;
+         this.kafka = kafka;
+     }
+@@ -30,7 +33,18 @@ public class LoanService {
+         return BigDecimal.valueOf(payment).setScale(2, RoundingMode.HALF_UP);
+     }
+ 
+-    public List<Loan> list() { return repo.findAll(Sort.by(Sort.Direction.DESC, "id")); }
++    public List<Loan> list(String email, boolean officer) {
++        return officer ? repo.findAll(Sort.by(Sort.Direction.DESC, "id")) : repo.findByOwnerOrderByIdDesc(email);
++    }
++
++    public List<Payment> payments(String email) { return payments.findByOwnerOrderByIdDesc(email); }
++
++    @Transactional
++    public Payment pay(Long id, String email) {
++        Loan loan = repo.findById(id).filter(l -> email.equals(l.getOwner()))
++                .orElseThrow(() -> new NoSuchElementException("Loan not found"));
++        return payments.save(new Payment(id, email, loan.payInstalment()));
++    }
+ 
+     @Cacheable("summary")
+     public Summary summary() {
+@@ -39,8 +53,10 @@ public class LoanService {
+     }
+ 
+     @CacheEvict(value = "summary", allEntries = true)
+-    public Loan apply(String name, BigDecimal amount, int months) {
+-        return publish(repo.save(new Loan(name.trim(), amount, months, monthlyPayment(amount, months))));
++    public Loan apply(String email, String name, BigDecimal amount, int months) {
++        Loan loan = new Loan(name, amount, months, monthlyPayment(amount, months));
++        loan.assignTo(email);
++        return publish(repo.save(loan));
+     }
+ 
+     @CacheEvict(value = "summary", allEntries = true)
+diff --git a/src/main/java/com/demo/loan/Payment.java b/src/main/java/com/demo/loan/Payment.java
+new file mode 100644
+index 0000000..954f611
+--- /dev/null
++++ b/src/main/java/com/demo/loan/Payment.java
+@@ -0,0 +1,27 @@
++package com.demo.loan;
++
++import jakarta.persistence.*;
++import java.math.BigDecimal;
++import java.time.Instant;
++
++@Entity
++public class Payment {
++    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
++    private Long loanId;
++    private String owner;
++    private BigDecimal amount;
++    private Instant paidAt = Instant.now();
++
++    protected Payment() {}
++
++    public Payment(Long loanId, String owner, BigDecimal amount) {
++        this.loanId = loanId;
++        this.owner = owner;
++        this.amount = amount;
++    }
++
++    public Long getId() { return id; }
++    public Long getLoanId() { return loanId; }
++    public BigDecimal getAmount() { return amount; }
++    public Instant getPaidAt() { return paidAt; }
++}
+diff --git a/src/main/java/com/demo/loan/PaymentRepository.java b/src/main/java/com/demo/loan/PaymentRepository.java
+new file mode 100644
+index 0000000..11c24fd
+--- /dev/null
++++ b/src/main/java/com/demo/loan/PaymentRepository.java
+@@ -0,0 +1,8 @@
++package com.demo.loan;
++
++import java.util.List;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface PaymentRepository extends JpaRepository<Payment, Long> {
++    List<Payment> findByOwnerOrderByIdDesc(String owner);
++}
+diff --git a/src/main/java/com/demo/loan/SecurityConfig.java b/src/main/java/com/demo/loan/SecurityConfig.java
+new file mode 100644
+index 0000000..4fdaec8
+--- /dev/null
++++ b/src/main/java/com/demo/loan/SecurityConfig.java
+@@ -0,0 +1,43 @@
++package com.demo.loan;
++
++import java.util.Locale;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.boot.CommandLineRunner;
++import org.springframework.context.annotation.*;
++import org.springframework.http.HttpMethod;
++import org.springframework.http.HttpStatus;
++import org.springframework.security.config.annotation.web.builders.HttpSecurity;
++import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
++import org.springframework.security.crypto.password.PasswordEncoder;
++import org.springframework.security.web.SecurityFilterChain;
++import org.springframework.security.web.authentication.HttpStatusEntryPoint;
++
++@Configuration
++public class SecurityConfig {
++    // CSRF tokens are off: the session cookie is SameSite=Lax and no cross-origin access is allowed.
++    @Bean
++    SecurityFilterChain chain(HttpSecurity http) throws Exception {
++        return http.csrf(c -> c.disable())
++                .authorizeHttpRequests(a -> a
++                        .requestMatchers("/api/auth/register", "/api/auth/login").permitAll()
++                        .requestMatchers("/api/loans/summary", "/actuator/prometheus").hasRole("OFFICER")
++                        .requestMatchers(HttpMethod.PATCH, "/api/loans/*").hasRole("OFFICER")
++                        .requestMatchers("/api/**").authenticated()
++                        .anyRequest().permitAll())
++                .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
++                .build();
++    }
++
++    @Bean
++    PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
++
++    @Bean
++    CommandLineRunner officerAccount(AccountRepository accounts, PasswordEncoder encoder,
++            @Value("${app.officer.email}") String email, @Value("${app.officer.password}") String password) {
++        return args -> {
++            String id = email.trim().toLowerCase(Locale.ROOT);
++            if (!id.isEmpty() && !password.isEmpty() && accounts.findByEmail(id).isEmpty())
++                accounts.save(new Account(id, "Loan officer", encoder.encode(password), true));
++        };
++    }
++}
+diff --git a/src/main/resources/application-render.yml b/src/main/resources/application-render.yml
+index 11a3721..ed4bbed 100644
+--- a/src/main/resources/application-render.yml
++++ b/src/main/resources/application-render.yml
+@@ -6,3 +6,5 @@ spring:
+   kafka.listener.auto-startup: false
+ app.events.enabled: false
+ management.health.redis.enabled: false
++
++server.servlet.session.cookie.secure: true
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index 086e6a1..d64bf4b 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -1,4 +1,13 @@
++app:
++  officer:
++    email: ${OFFICER_EMAIL:}
++    password: ${OFFICER_PASSWORD:}
++server.servlet.session.cookie:
++  http-only: true
++  same-site: lax
+ spring:
++  mvc.problemdetails.enabled: true
++  autoconfigure.exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+   datasource:
+     url: jdbc:mysql://${DB_HOST:localhost}:3306/loans
+     username: ${DB_USER:loans}
+diff --git a/src/main/resources/static/app.css b/src/main/resources/static/app.css
+index 66f6f1e..c4f24e3 100644
+--- a/src/main/resources/static/app.css
++++ b/src/main/resources/static/app.css
+@@ -1 +1 @@
+-*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.field{margin-top:.25rem;width:100%;border-radius:.5rem;border-width:1px;--tw-border-opacity:1;border-color:rgb(203 213 225/var(--tw-border-opacity,1));--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1));padding:.75rem;font-size:1rem;line-height:1.5rem}.field:focus{--tw-border-opacity:1;border-color:rgb(4 120 87/var(--tw-border-opacity,1));outline:2px solid transparent;outline-offset:2px;--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000);--tw-ring-color:rgba(4,120,87,.3)}.btn{border-radius:.5rem;padding:.625rem 1rem;font-weight:600}.btn:focus-visible{outline-style:solid;outline-width:2px;outline-offset:2px;outline-color:#f59e0b}.btn:disabled{opacity:.5}.fixed{position:fixed}.inset-x-4{left:1rem;right:1rem}.bottom-4{bottom:1rem}.mx-auto{margin-left:auto;margin-right:auto}.-mt-16{margin-top:-4rem}.mt-2{margin-top:.5rem}.mt-3{margin-top:.75rem}.mt-4{margin-top:1rem}.mt-8{margin-top:2rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.w-full{width:100%}.min-w-0{min-width:0}.max-w-6xl{max-width:72rem}.max-w-md{max-width:28rem}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.justify-between{justify-content:space-between}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-6{gap:1.5rem}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-slate-200>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(226 232 240/var(--tw-divide-opacity,1))}.break-words{overflow-wrap:break-word}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-xl{border-radius:.75rem}.border{border-width:1px}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-700{--tw-bg-opacity:1;background-color:rgb(4 120 87/var(--tw-bg-opacity,1))}.bg-emerald-900{--tw-bg-opacity:1;background-color:rgb(6 78 59/var(--tw-bg-opacity,1))}.bg-emerald-950{--tw-bg-opacity:1;background-color:rgb(2 44 34/var(--tw-bg-opacity,1))}.bg-red-100{--tw-bg-opacity:1;background-color:rgb(254 226 226/var(--tw-bg-opacity,1))}.bg-red-700{--tw-bg-opacity:1;background-color:rgb(185 28 28/var(--tw-bg-opacity,1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249/var(--tw-bg-opacity,1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42/var(--tw-bg-opacity,1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.p-4{padding:1rem}.p-5{padding:1.25rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.py-4{padding-top:1rem;padding-bottom:1rem}.pb-12{padding-bottom:3rem}.pb-24{padding-bottom:6rem}.pt-6{padding-top:1.5rem}.text-center{text-align:center}.text-right{text-align:right}.text-2xl{font-size:1.5rem;line-height:2rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-emerald-100{--tw-text-opacity:1;color:rgb(209 250 229/var(--tw-text-opacity,1))}.text-emerald-200{--tw-text-opacity:1;color:rgb(167 243 208/var(--tw-text-opacity,1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59/var(--tw-text-opacity,1))}.text-red-900{--tw-text-opacity:1;color:rgb(127 29 29/var(--tw-text-opacity,1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105/var(--tw-text-opacity,1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.accent-emerald-700{accent-color:#047857}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-lg,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.hover\:bg-emerald-800:hover{--tw-bg-opacity:1;background-color:rgb(6 95 70/var(--tw-bg-opacity,1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240/var(--tw-bg-opacity,1))}.hover\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252/var(--tw-bg-opacity,1))}@media (min-width:640px){.sm\:flex{display:flex}.sm\:justify-end{justify-content:flex-end}.sm\:text-6xl{font-size:3.75rem;line-height:1}}@media (min-width:1024px){.lg\:grid-cols-\[22rem_1fr\]{grid-template-columns:22rem 1fr}.lg\:items-start{align-items:flex-start}}
+\ No newline at end of file
++*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.field{margin-top:.25rem;width:100%;border-radius:.75rem;border-width:1px;--tw-border-opacity:1;border-color:rgb(203 213 225/var(--tw-border-opacity,1));--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1));padding:.75rem;font-size:1rem;line-height:1.5rem}.field:focus{--tw-border-opacity:1;border-color:rgb(22 138 91/var(--tw-border-opacity,1));outline:2px solid transparent;outline-offset:2px;--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000);--tw-ring-color:rgba(22,138,91,.3)}.btn{border-radius:1rem;padding:.625rem 1rem;font-size:.875rem;line-height:1.25rem;font-weight:600}.btn:focus-visible{outline-style:solid;outline-width:2px;outline-color:#168a5b}.btn:disabled{opacity:.5}.bar{height:.375rem;width:100%;-webkit-appearance:none;-moz-appearance:none;appearance:none;overflow:hidden;border-radius:9999px}.bar::-webkit-progress-bar{background-color:hsla(0,0%,100%,.1)}.bar::-webkit-progress-value{--tw-bg-opacity:1;background-color:rgb(22 138 91/var(--tw-bg-opacity,1))}.bar::-moz-progress-bar{--tw-bg-opacity:1;background-color:rgb(22 138 91/var(--tw-bg-opacity,1))}.fixed{position:fixed}.inset-x-0{left:0;right:0}.inset-x-4{left:1rem;right:1rem}.bottom-0{bottom:0}.bottom-24{bottom:6rem}.z-10{z-index:10}.mx-auto{margin-left:auto;margin-right:auto}.mb-6{margin-bottom:1.5rem}.mt-2{margin-top:.5rem}.mt-3{margin-top:.75rem}.mt-4{margin-top:1rem}.mt-5{margin-top:1.25rem}.mt-6{margin-top:1.5rem}.block{display:block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.min-h-screen{min-height:100vh}.w-64{width:16rem}.w-full{width:100%}.min-w-0{min-width:0}.max-w-5xl{max-width:64rem}.max-w-md{max-width:28rem}.max-w-xl{max-width:36rem}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:.25rem}.gap-2{gap:.5rem}.gap-3{gap:.75rem}.gap-5{gap:1.25rem}.space-y-4>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem*var(--tw-space-y-reverse))}.space-y-5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-sand>:not([hidden])~:not([hidden]){--tw-divide-opacity:1;border-color:rgb(238 235 223/var(--tw-divide-opacity,1))}.self-center{align-self:center}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-xl{border-radius:.75rem}.border-t{border-top-width:1px}.border-sand{--tw-border-opacity:1;border-color:rgb(238 235 223/var(--tw-border-opacity,1))}.border-white\/10{border-color:hsla(0,0%,100%,.1)}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-400\/20{background-color:rgba(251,191,36,.2)}.bg-cream{--tw-bg-opacity:1;background-color:rgb(248 247 242/var(--tw-bg-opacity,1))}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-leaf{--tw-bg-opacity:1;background-color:rgb(22 138 91/var(--tw-bg-opacity,1))}.bg-navy{--tw-bg-opacity:1;background-color:rgb(20 32 58/var(--tw-bg-opacity,1))}.bg-red-100{--tw-bg-opacity:1;background-color:rgb(254 226 226/var(--tw-bg-opacity,1))}.bg-sand{--tw-bg-opacity:1;background-color:rgb(238 235 223/var(--tw-bg-opacity,1))}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.p-2{padding:.5rem}.p-3{padding:.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-8{padding:2rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.pb-24{padding-bottom:6rem}.pt-4{padding-top:1rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-5xl{font-size:3rem;line-height:1}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:.75rem;line-height:1rem}.font-bold{font-weight:700}.font-light{font-weight:300}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.capitalize{text-transform:capitalize}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.tracking-widest{letter-spacing:.1em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15/var(--tw-text-opacity,1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183/var(--tw-text-opacity,1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59/var(--tw-text-opacity,1))}.text-leaf{--tw-text-opacity:1;color:rgb(22 138 91/var(--tw-text-opacity,1))}.text-navy{--tw-text-opacity:1;color:rgb(20 32 58/var(--tw-text-opacity,1))}.text-red-900{--tw-text-opacity:1;color:rgb(127 29 29/var(--tw-text-opacity,1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225/var(--tw-text-opacity,1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139/var(--tw-text-opacity,1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.accent-leaf{accent-color:#168a5b}.shadow-sm{--tw-shadow:0 1px 2px 0 rgba(0,0,0,.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color)}.shadow-sm,.shadow-xl{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color)}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}@media (min-width:1024px){.lg\:sticky{position:sticky}.lg\:bottom-6{bottom:1.5rem}.lg\:top-0{top:0}.lg\:block{display:block}.lg\:flex{display:flex}.lg\:h-screen{height:100vh}.lg\:w-60{width:15rem}.lg\:shrink-0{flex-shrink:0}.lg\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.lg\:flex-col{flex-direction:column}.lg\:justify-center{justify-content:center}.lg\:border-r{border-right-width:1px}.lg\:border-t-0{border-top-width:0}.lg\:p-10{padding:2.5rem}.lg\:p-16{padding:4rem}.lg\:p-4{padding:1rem}.lg\:text-left{text-align:left}.lg\:text-6xl{font-size:3.75rem;line-height:1}}@media (min-width:1280px){.xl\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}}
+\ No newline at end of file
+diff --git a/src/main/resources/static/index.html b/src/main/resources/static/index.html
+index e274ec9..4ed50a8 100644
+--- a/src/main/resources/static/index.html
++++ b/src/main/resources/static/index.html
+@@ -1,141 +1,160 @@
+ <!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>Loan desk</title><link rel="stylesheet" href="app.css"></head>
+-<body class="bg-slate-100 text-slate-900 antialiased">
+-<header class="bg-emerald-950 text-white">
+-  <div class="mx-auto max-w-6xl px-4 pt-6 pb-24">
+-    <p class="text-lg font-bold">Loan desk</p>
+-    <h1 class="mt-8 text-sm text-emerald-200">Total approved</h1>
+-    <p id="total" class="break-words text-4xl font-bold tabular-nums text-amber-300 sm:text-6xl">…</p>
+-    <p id="counts" class="mt-2 text-emerald-100"></p>
+-  </div>
+-</header>
+-<main class="mx-auto -mt-16 grid max-w-6xl gap-6 px-4 pb-12 lg:grid-cols-[22rem_1fr] lg:items-start">
+-  <form id="form" class="rounded-2xl bg-white p-5 shadow-lg">
+-    <h2 class="text-xl font-bold">New application</h2>
+-    <label class="mt-4 block text-sm font-medium">Customer name<input class="field" name="customerName" required maxlength="100" autocomplete="off" pattern=".*\S.*"></label>
+-    <label class="mt-4 block text-sm font-medium">Amount (₦)<input class="field" id="amount" name="amount" type="number" inputmode="decimal" min="5000" max="5000000" step="0.01" value="100000" required></label>
+-    <label class="mt-4 block text-sm font-medium">Repay over <output id="term"></output><input class="mt-2 w-full accent-emerald-700" id="months" name="months" type="range" min="1" max="36" value="12"></label>
+-    <div class="mt-4 rounded-xl bg-amber-50 p-4" aria-live="polite">
+-      <p class="text-sm">Monthly repayment</p><p id="monthly" class="text-2xl font-bold tabular-nums"></p>
+-      <p id="repay" class="text-sm text-slate-600"></p>
+-    </div>
+-    <button id="submit" class="btn mt-4 w-full bg-emerald-700 text-white hover:bg-emerald-800">Submit application</button>
+-  </form>
+-  <section class="min-w-0 rounded-2xl bg-white p-5 shadow-lg">
+-    <h2 class="text-xl font-bold">Applications</h2>
+-    <input id="search" type="search" class="field" placeholder="Search by customer name" aria-label="Search by customer name">
+-    <div id="filters" class="mt-3 flex flex-wrap gap-2"></div>
+-    <ul id="rows" class="mt-3 divide-y divide-slate-200"></ul>
+-  </section>
+-</main>
+-<p id="toast" role="status" class="fixed inset-x-4 bottom-4 mx-auto hidden max-w-md rounded-xl px-4 py-3 text-center text-white shadow-xl"></p>
++<body class="bg-cream text-navy antialiased">
++<div id="app"></div>
++<p id="toast" role="status" class="fixed inset-x-4 bottom-24 z-10 mx-auto hidden max-w-md rounded-xl bg-navy px-4 py-3 text-center text-white shadow-xl lg:bottom-6"></p>
+ <script>
+ const $ = id => document.getElementById(id);
++const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ const naira = n => new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(n);
+-let loans = [], filter = 'ALL', timer;
++const day = d => new Date(d).toLocaleDateString('en-NG',{day:'numeric',month:'short',year:'numeric'});
++const monthly = (a, n) => a * 0.025 / (1 - Math.pow(1.025, -n)); // same 30% demo rate as the server
++let me, loans = [], payments = [], page = 'home', term = 12, amount = 100000, joining = false, timer;
+ 
+-function el(tag, cls, text) {
+-  const node = document.createElement(tag);
+-  node.className = cls;
+-  if (text !== undefined) node.textContent = text;
+-  return node;
++function toast(text) {
++  $('toast').textContent = text; $('toast').classList.remove('hidden');
++  clearTimeout(timer); timer = setTimeout(() => $('toast').classList.add('hidden'), 4000);
+ }
+-function toast(text, failed) {
+-  const t = $('toast');
+-  t.textContent = text;
+-  t.classList.remove('hidden', 'bg-red-700', 'bg-slate-900');
+-  t.classList.add(failed ? 'bg-red-700' : 'bg-slate-900');
+-  clearTimeout(timer);
+-  timer = setTimeout(() => t.classList.add('hidden'), 4000);
++async function api(path, method = 'GET', body) {
++  const res = await fetch('/api/' + path, {method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body)});
++  const data = await res.json().catch(() => null);
++  if (res.status === 401 && !path.startsWith('auth/')) { me = null; render(); }
++  if (!res.ok) throw new Error(data?.detail || 'Request failed. Check your details and try again.');
++  return data;
+ }
+-async function api(path = '', method = 'GET', body) {
+-  const res = await fetch('/api/loans' + path, {method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body)});
+-  if (!res.ok) {
+-    const problem = await res.json().catch(() => ({}));
+-    throw new Error(problem.detail || 'Request failed. Check the values and try again.');
+-  }
+-  return res.json();
++async function refresh() {
++  [loans, payments] = await Promise.all([api('loans'), me.officer ? [] : api('loans/payments')]);
++  render();
+ }
+-// Same formula and 30% demo rate as LoanService
+-function preview() {
+-  const amount = +$('amount').value, months = +$('months').value, r = 0.30 / 12;
+-  const valid = amount >= 5000 && amount <= 5000000;
+-  const payment = amount * r / (1 - Math.pow(1 + r, -months));
+-  $('term').textContent = months + (months === 1 ? ' month' : ' months');
+-  $('monthly').textContent = valid ? naira(payment) : '–';
+-  $('repay').textContent = valid ? `About ${naira(payment * months)} in total at 30% a year` : 'Enter ₦5,000 to ₦5,000,000';
++const card = (body, cls = 'bg-white') => `<section class="rounded-3xl p-5 shadow-sm ${cls}">${body}</section>`;
++const label = t => `<p class="text-xs font-semibold uppercase tracking-widest text-slate-500">${t}</p>`;
++const active = () => loans.filter(l => l.status === 'APPROVED' && l.paid < l.totalRepayable);
++function nextDue(l) {
++  const d = new Date(l.createdAt);
++  d.setDate(1); d.setMonth(d.getMonth() + Math.round(l.paid / l.monthlyPayment) + 1);
++  d.setDate(Math.min(new Date(l.createdAt).getDate(), 28));
++  return day(d);
++}
++function loanRow(l) {
++  const tone = {PENDING:'bg-amber-100 text-amber-900', APPROVED:'bg-emerald-100 text-emerald-900', REJECTED:'bg-red-100 text-red-900'}[l.status];
++  const decide = me.officer && l.status === 'PENDING' ? `<div class="mt-3 flex justify-end gap-2"><button class="btn bg-sand" data-decide="REJECTED" data-id="${l.id}">Reject</button><button class="btn bg-leaf text-white" data-decide="APPROVED" data-id="${l.id}">Approve</button></div>` : '';
++  return `<li class="py-3"><div class="flex justify-between gap-3"><div class="min-w-0"><p class="break-words font-semibold">${me.officer ? esc(l.customerName) : 'Personal loan'}</p><p class="text-sm text-slate-500">${l.months} months, ${day(l.createdAt)}</p></div><div class="text-right"><p class="font-semibold tabular-nums">${naira(l.amount)}</p><span class="rounded-full px-2 py-0.5 text-xs font-semibold ${tone}">${l.status.toLowerCase()}</span></div></div>${decide}</li>`;
+ }
+-const badge = {PENDING:'bg-amber-100 text-amber-900', APPROVED:'bg-emerald-100 text-emerald-900', REJECTED:'bg-red-100 text-red-900'};
++const list = (title, rows, empty) => card(`${label(title)}<ul class="divide-y divide-sand">${rows.join('') || `<li class="py-6 text-center text-slate-500">${empty}</li>`}</ul>`);
+ 
+-function render() {
+-  $('filters').replaceChildren(...['ALL','PENDING','APPROVED','REJECTED'].map(f => {
+-    const count = f === 'ALL' ? loans.length : loans.filter(l => l.status === f).length;
+-    const b = el('button', 'btn text-sm ' + (f === filter ? 'bg-emerald-900 text-white' : 'bg-slate-100 hover:bg-slate-200'), `${f[0] + f.slice(1).toLowerCase()} ${count}`);
+-    b.setAttribute('aria-pressed', f === filter);
+-    b.onclick = () => { filter = f; render(); };
+-    return b;
+-  }));
+-  const q = $('search').value.trim().toLowerCase();
+-  const shown = loans.filter(l => (filter === 'ALL' || l.status === filter) && l.customerName.toLowerCase().includes(q));
+-  $('rows').replaceChildren(...shown.map(l => {
+-    const li = el('li', 'py-4');
+-    const top = el('div', 'flex items-start justify-between gap-3');
+-    const who = el('div', 'min-w-0');
+-    who.append(el('p', 'break-words font-semibold', l.customerName),
+-      el('p', 'text-sm text-slate-600', `${naira(l.monthlyPayment)} a month for ${l.months} months`));
+-    const money = el('div', 'text-right');
+-    money.append(el('p', 'font-bold tabular-nums', naira(l.amount)),
+-      el('span', 'inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ' + badge[l.status], l.status.toLowerCase()));
+-    top.append(who, money);
+-    li.append(top);
+-    if (l.status === 'PENDING') {
+-      const actions = el('div', 'mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end');
+-      actions.append(decideButton(l, 'Reject', 'REJECTED', 'border border-slate-300 hover:bg-slate-50'),
+-        decideButton(l, 'Approve', 'APPROVED', 'bg-emerald-700 text-white hover:bg-emerald-800'));
+-      li.append(actions);
++const views = {
++  home() {
++    if (me.officer) {
++      const pending = loans.filter(l => l.status === 'PENDING');
++      return card(`<p class="text-slate-300">Waiting for a decision</p><p class="text-5xl font-light">${pending.length}</p>`, 'bg-navy text-white') +
++        list('All applications', loans.map(loanRow), 'No applications yet.');
+     }
+-    return li;
+-  }));
+-  if (!shown.length) $('rows').append(el('li', 'py-10 text-center text-slate-600',
+-    loans.length ? 'No applications match. Try another name or filter.' : 'No applications yet. Submit the first one with the form.'));
++    const a = active(), total = a.reduce((s, l) => s + l.totalRepayable, 0), paid = a.reduce((s, l) => s + l.paid, 0);
++    const pct = total ? Math.round(paid / total * 100) : 0;
++    return `<div class="grid items-start gap-5 xl:grid-cols-2"><div class="space-y-5">` +
++      card(`<p class="text-slate-300">Outstanding balance</p><p class="break-words text-5xl font-light tabular-nums">${naira(total - paid)}</p>
++        <div class="mt-6 flex justify-between text-xs uppercase tracking-widest"><span class="text-emerald-300">Paid ${pct}%</span><span class="text-slate-300">${naira(total - paid)} to go</span></div>
++        <progress class="bar mt-2" max="100" value="${pct}"></progress>
++        <div class="mt-5 border-t border-white/10 pt-4">${a[0] ? `<p class="text-slate-300">Next payment</p><div class="flex flex-wrap justify-between gap-2"><p class="text-2xl">${naira(Math.min(a[0].monthlyPayment, a[0].totalRepayable - a[0].paid))}</p><span class="rounded-full bg-amber-400/20 px-3 py-1 text-sm text-amber-300">Due ${nextDue(a[0])}</span></div>` : '<p class="text-slate-300">No payment due.</p>'}</div>`, 'bg-navy text-white') +
++      `<div class="grid grid-cols-3 gap-3">${[['pay','↗','Pay'],['apply','＋','Borrow'],['pay','↺','History']].map(([p,i,t]) => `<button class="btn bg-white py-4 shadow-sm" data-go="${p}"><span class="block text-2xl" aria-hidden="true">${i}</span>${t}</button>`).join('')}</div></div>` +
++      list('Your applications', loans.map(loanRow), 'No loans yet. Choose Borrow to apply.') + '</div>';
++  },
++  offers() {
++    return `<div class="max-w-xl">${card(`<h2 class="text-xl font-semibold">Personal loan</h2><p class="text-slate-500">Flexible funding for any purpose</p>
++      <div class="mt-5">${label('Limit up to')}<p class="text-4xl font-light">₦5,000,000</p></div>
++      <div class="mt-4 grid grid-cols-2 gap-3"><div class="rounded-2xl bg-cream p-3">${label('Rate a year')}<p class="text-lg text-leaf">30%</p></div><div class="rounded-2xl bg-cream p-3">${label('Fee')}<p class="text-lg">₦0.00</p></div></div>
++      <div class="mt-4">${label('Preferred term')}<div class="mt-2 grid grid-cols-3 gap-2">${[12,24,36].map(n => `<button class="btn ${n === term ? 'bg-navy text-white' : 'bg-sand'}" aria-pressed="${n === term}" data-term="${n}">${n} mo</button>`).join('')}</div></div>
++      <button class="btn mt-5 w-full bg-leaf py-4 text-white" data-go="apply">Customise loan →</button>`)}</div>`;
++  },
++  apply() {
++    return `<form id="apply" class="mx-auto max-w-xl space-y-5 text-center">${label('How much do you need?')}
++      <label class="flex items-center justify-center text-5xl font-light">₦<input id="amount" aria-label="Loan amount" type="number" min="5000" max="5000000" step="0.01" required value="${amount}" class="w-64 bg-transparent text-center"></label>
++      <input id="slider" aria-label="Amount slider" type="range" min="5000" max="5000000" step="5000" value="${amount}" class="w-full accent-leaf">
++      <div class="flex justify-between text-sm text-slate-500"><span>₦5,000</span><span>₦5,000,000</span></div>
++      ${card(`<div class="flex flex-wrap justify-between gap-3 text-left"><div>${label('Monthly payment')}<p id="monthly" class="text-2xl"></p></div><div>${label('Total interest')}<p id="interest" class="text-2xl"></p></div></div>
++        <label class="mt-4 block text-left text-sm">Term: <output id="termOut">${term}</output> months<input id="term" type="range" min="1" max="36" value="${term}" class="w-full accent-leaf"></label>`)}
++      <button class="btn w-full bg-leaf py-4 uppercase text-white">Apply for this loan</button></form>`;
++  },
++  pay() {
++    return `<div class="grid items-start gap-5 xl:grid-cols-2">` +
++      list('Loans to repay', active().map(l => `<li class="flex flex-wrap items-center justify-between gap-2 py-3"><div><p class="font-semibold">${naira(l.totalRepayable - l.paid)} left</p><p class="text-sm text-slate-500">Due ${nextDue(l)}</p></div><button class="btn bg-leaf text-white" data-pay="${l.id}">Pay ${naira(Math.min(l.monthlyPayment, l.totalRepayable - l.paid))}</button></li>`), 'Nothing to repay.') +
++      list('Payment history', payments.map(p => `<li class="flex justify-between py-3"><div><p class="font-semibold">Payment received</p><p class="text-sm text-slate-500">${day(p.paidAt)}</p></div><p class="tabular-nums">-${naira(p.amount)}</p></li>`), 'No payments yet.') +
++      `</div><p class="text-sm text-slate-500">Demo payments only. No money moves.</p>`;
++  },
++  profile() {
++    return `<div class="max-w-xl">${card(`<p class="text-2xl font-semibold">${esc(me.name)}</p><p class="break-all text-slate-500">${esc(me.email)}</p><button class="btn mt-5 bg-sand" id="logout">Sign out</button>`)}</div>`;
++  }
++};
++
++function authView() {
++  const input = (t, n, type, extra = '') => `<label class="block text-sm font-medium">${t}<input class="field" name="${n}" type="${type}" required ${extra}></label>`;
++  return `<main class="grid min-h-screen lg:grid-cols-2"><div class="bg-navy p-8 text-white lg:flex lg:flex-col lg:justify-center lg:p-16"><p class="font-bold text-emerald-300">Loan desk</p><h1 class="mt-3 text-3xl font-light lg:text-6xl">Borrow with a clear view of every payment.</h1></div>
++    <form id="auth" class="mx-auto w-full max-w-md space-y-4 self-center p-6"><h2 class="text-2xl font-semibold">${joining ? 'Create your account' : 'Sign in'}</h2>
++    ${joining ? input('Full name', 'name', 'text', 'maxlength="100" autocomplete="name"') : ''}${input('Email', 'email', 'email', 'autocomplete="email"')}
++    ${input(joining ? 'Password (8 characters or more)' : 'Password', 'password', 'password', `maxlength="64" ${joining ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}`)}
++    <button class="btn w-full bg-leaf py-3 text-white">${joining ? 'Create account' : 'Sign in'}</button>
++    <button type="button" id="swap" class="w-full text-sm underline">${joining ? 'I already have an account' : 'Create an account'}</button></form></main>`;
+ }
+-// First tap asks for confirmation, second tap decides
+-function decideButton(loan, label, status, cls) {
+-  const b = el('button', 'btn ' + cls, label);
+-  b.onclick = async () => {
+-    if (b.textContent === label) {
+-      b.textContent = 'Confirm ' + label.toLowerCase();
+-      setTimeout(() => b.textContent = label, 3000);
+-      return;
+-    }
+-    b.disabled = true;
+-    try { await api('/' + loan.id, 'PATCH', {status}); toast(`Loan ${status.toLowerCase()}`); }
+-    catch (e) { toast(e.message, true); }
+-    await load();
+-  };
+-  return b;
++function shell() {
++  const pages = me.officer ? ['home','profile'] : ['home','offers','pay','profile'];
++  const nav = pages.map(p => `<button class="btn w-full capitalize lg:text-left ${page === p ? 'bg-sand text-leaf' : 'text-slate-500'}" data-go="${p}">${p}</button>`).join('');
++  const title = {home:`Hi, ${esc(me.name.split(' ')[0])}`, offers:'Loan offers', apply:'New application', pay:'Payments', profile:'Profile'}[page];
++  return `<div class="lg:flex"><nav class="fixed inset-x-0 bottom-0 z-10 flex gap-1 border-t border-sand bg-white p-2 lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-t-0 lg:p-4"><p class="mb-6 hidden px-4 text-xl font-bold lg:block">Loan desk</p>${nav}</nav>
++    <main class="mx-auto w-full min-w-0 max-w-5xl space-y-5 p-4 pb-24 lg:p-10"><h1 class="text-3xl font-semibold">${title}</h1>${views[page]()}</main></div>`;
+ }
+-async function load() {
+-  try {
+-    const [list, s] = await Promise.all([api(), api('/summary')]);
+-    loans = list;
+-    $('total').textContent = naira(s.approvedAmount);
+-    $('counts').textContent = `${s.approved} approved, ${s.pending} waiting for a decision`;
+-    render();
+-  } catch (e) { toast('Could not load applications. Check the server, then refresh.', true); }
++function preview() {
++  const a = +$('amount').value, ok = a >= 5000 && a <= 5000000, m = monthly(a, term);
++  $('monthly').textContent = ok ? naira(m) : '–';
++  $('interest').textContent = ok ? naira(m * term - a) : '–';
++  $('termOut').textContent = term;
+ }
+-$('form').onsubmit = async e => {
++function render() {
++  $('app').innerHTML = me ? shell() : authView();
++  if (me && page === 'apply') preview();
++}
++const go = p => { page = p; render(); scrollTo(0, 0); };
++
++document.addEventListener('input', e => {
++  if (e.target.id === 'slider') $('amount').value = amount = +e.target.value;
++  else if (e.target.id === 'amount') $('slider').value = amount = +e.target.value;
++  else if (e.target.id === 'term') term = +e.target.value;
++  else return;
++  preview();
++});
++document.addEventListener('click', async e => {
++  const b = e.target.closest('button');
++  if (!b) return;
++  const d = b.dataset;
++  if (b.id === 'swap') { joining = !joining; render(); }
++  else if (d.go) go(d.go);
++  else if (d.term) { term = +d.term; render(); }
++  else if (b.id === 'logout' || d.pay || d.decide) {
++    // money and account actions need a second tap
++    if ((d.pay || d.decide) && !d.sure) { d.sure = 1; b.textContent = 'Tap to confirm'; return; }
++    b.disabled = true;
++    try {
++      if (d.pay) { await api(`loans/${d.pay}/pay`, 'POST'); toast('Payment recorded'); await refresh(); }
++      else if (d.decide) { await api('loans/' + d.id, 'PATCH', {status: d.decide}); toast('Decision saved'); await refresh(); }
++      else { await api('auth/logout', 'POST'); me = null; loans = []; payments = []; page = 'home'; render(); }
++    } catch (err) { toast(err.message); b.disabled = false; }
++  }
++});
++document.addEventListener('submit', async e => {
+   e.preventDefault();
+-  $('submit').disabled = true;
++  const button = e.target.querySelector('button');
++  button.disabled = true;
+   try {
+-    await api('', 'POST', Object.fromEntries(new FormData(e.target)));
+-    e.target.reset(); preview(); toast('Application submitted');
+-    await load();
+-  } catch (err) { toast(err.message, true); }
+-  $('submit').disabled = false;
+-};
+-$('amount').oninput = $('months').oninput = preview;
+-$('search').oninput = render;
+-preview(); load();
++    if (e.target.id === 'auth') {
++      me = await api('auth/' + (joining ? 'register' : 'login'), 'POST', Object.fromEntries(new FormData(e.target)));
++      page = 'home'; await refresh();
++    } else {
++      await api('loans', 'POST', {amount, months: term});
++      toast('Application submitted'); page = 'home'; await refresh();
++    }
++  } catch (err) { toast(err.message); button.disabled = false; }
++});
++(async () => {
++  try { me = await api('auth/me'); await refresh(); } catch { render(); }
++})();
+ </script></body></html>
+diff --git a/tailwind.config.js b/tailwind.config.js
+index 6565c32..5da3d56 100644
+--- a/tailwind.config.js
++++ b/tailwind.config.js
+@@ -1 +1 @@
+-module.exports={content:["src/main/resources/static/index.html"]}
++module.exports={content:["src/main/resources/static/index.html"],theme:{extend:{colors:{navy:"#14203a",leaf:"#168a5b",cream:"#f8f7f2",sand:"#eeebdf"}}}}
+diff --git a/ui/input.css b/ui/input.css
+index 2d05708..7fa6d5f 100644
+--- a/ui/input.css
++++ b/ui/input.css
+@@ -1,5 +1,9 @@
+ @tailwind base; @tailwind components; @tailwind utilities;
+ @layer components {
+-  .field { @apply mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-base focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/30; }
+-  .btn { @apply rounded-lg px-4 py-2.5 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-50; }
++  .field { @apply mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 text-base focus:border-leaf focus:outline-none focus:ring-2 focus:ring-leaf/30; }
++  .btn { @apply rounded-2xl px-4 py-2.5 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-leaf disabled:opacity-50; }
++  .bar { @apply h-1.5 w-full appearance-none overflow-hidden rounded-full; }
++  .bar::-webkit-progress-bar { @apply bg-white/10; }
++  .bar::-webkit-progress-value { @apply bg-leaf; }
++  .bar::-moz-progress-bar { @apply bg-leaf; }
+ }
